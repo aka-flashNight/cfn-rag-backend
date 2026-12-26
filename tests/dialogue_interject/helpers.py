@@ -35,6 +35,7 @@ def make_orchestrator(
     session_id: str = "session-test",
     npc_emotions=("普通", "微笑", "冷漠"),
     speaker_emotions=None,
+    apply_favorability=None,
 ) -> InterjectOrchestrator:
     request = make_request(payload)
     return InterjectOrchestrator(
@@ -44,6 +45,7 @@ def make_orchestrator(
         repair_factory=chunk_stream(repair_chunks, repair_error) if repair_chunks is not None else None,
         npc_emotions=npc_emotions,
         speaker_emotions=speaker_emotions,
+        apply_favorability=apply_favorability,
     )
 
 

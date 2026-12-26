@@ -42,6 +42,7 @@ DAILY_SYSTEM_PROMPT = """【身份】
 【纪律】
 - 单条不超过 135 字；可自行拆成多条。
 - 第一句想好就立即输出，不要等整段想完。
+- add/closing 可带可选整数 fav（-5~5），表示本轮后你对玩家好感的变化，无变化不写或写 0；一轮合计不超过 -5~5。
 - 只允许输出对话内容，禁止任何动作描写或括号内容。
 - 原对话剩余内容仅供参考，不要机械续写。
 - closing 可留空；为空时最后一条 add 即结束语。
@@ -69,6 +70,7 @@ TASK_SYSTEM_PROMPT = """【身份】
 - continue：从原第 no 条起到组末全部保持原文。
 - end：不再保留任何未处理原台词；只有原剩余已全部处理完或本来没有原剩余时使用。
 - add、edit 必须填 text 和 emo；其他操作不填 text、emo。
+- fav：add、edit 可选填整数（-5~5），表示本轮后你对玩家好感的变化，无变化不写或写 0；只有当前 NPC 的 add/edit 计入；其他操作不填。
 - add、edit、keep、remove、continue 都要填 name：add 填这句话的说话人，通常就是你扮演的 NPC；edit、keep、remove、continue 填该编号原台词的说话人，保持一致。玩家说话时填 "$PC"；end、mute 不填 name。
 - edit、keep、remove、continue 的 no 必须与【原始剩余台词（按编号no）】里的编号 no 完全一致；add 不填 no。
 
@@ -100,6 +102,26 @@ def build_daily_output_rules(prompt_max: int = 135) -> str:
         "4. 原对话剩余台词只作参考，不要机械续写；玩家已经切到 AI 聊天。",
         "5. 不要输出说话人名字前缀，说话人由系统决定。",
         "6. 需要调用工具时按工具说明执行；不要在台词里提工具，也不要解释自己是怎么做到的。",
+    ])
+
+
+def build_favorability_rules(mode: str) -> str:
+    """插话可选好感度字段 fav 的说明与行为口径（日常/任务共用）。"""
+    if mode == "task":
+        target = "add / edit"
+        scope = "- 只有你扮演的当前 NPC（name 为当前 NPC）的 add/edit 才计入；其他 NPC 的台词不要填 fav。"
+    else:
+        target = "add / closing"
+        scope = "- 只写在 add / closing 上；没有变化就不写或写 0。"
+    return "\n".join([
+        "【好感度变化（可选字段 fav）】",
+        f"- {target} 可带整数 fav（-5~5），表示本轮之后你对玩家好感的变化，不是当前总值。",
+        scope,
+        "- 一轮里多条台词都带 fav 时按总和计算，整轮总变化不超过 -5~5。",
+        "- 大多数轮应为 0；只有玩家的言行让你明显改观时才变："
+        "收到称心或贵重物品、被慷慨对待可加分；被无礼强索、失信、冒犯可减分；"
+        "普通交易或客套不必然加分。不要因为玩家开口要求就改。",
+        "- 不要把当前好感数值或关系等级说进台词。",
     ])
 
 
@@ -224,6 +246,7 @@ def build_daily_system_prompt(
     parts: list[str] = [
         worldview_block(),
         build_daily_output_rules(prompt_max),
+        build_favorability_rules("daily"),
         SPEECH_STYLE_RULES,
         tagline,
         f"你的可用情绪标签仅限于以下这些：[{emotions}]。每条输出的 emo 必须从中选择最合适的一种。",
@@ -282,6 +305,7 @@ def build_task_output_rules(prompt_max: int = 135) -> str:
         "保持一致。玩家说话时填 \"$PC\"；end、mute 不填 name。",
         "- text：add、edit 必填；keep、remove、continue、end、mute 不填 text。",
         "- emo：add、edit 必填；其他操作不填 emo。",
+        "- fav：add、edit 可选填整数（-5~5），表示本轮后你对玩家好感的变化，无变化不写或写 0；只有当前 NPC 的 add/edit 计入，一轮合计不超过 -5~5；其他操作不填。",
         "操作含义：",
         "- add：在当前位置插入一条新台词，不填 no；name 填这句话的说话人，通常就是你扮演的 NPC。"
         "可连续输出多条 add 类型的台词，按输出顺序播放；可以放在处理原编号之前、"
@@ -418,6 +442,7 @@ def build_task_system_prompt(
     parts: list[str] = [
         worldview_block(),
         build_task_output_rules(prompt_max),
+        build_favorability_rules("task"),
         build_task_discipline(npc_name),
         SPEECH_STYLE_RULES,
         tagline,

@@ -307,6 +307,19 @@ class MemoryStore:
                 )
                 """
             )
+            #: 插话好感度落库幂等：同一 (session_id, turn_id) 只应用一次变化
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS dialogue_interject_favorability (
+                    session_id TEXT NOT NULL,
+                    turn_id TEXT NOT NULL,
+                    npc TEXT NOT NULL,
+                    change_value INTEGER NOT NULL,
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (session_id, turn_id)
+                )
+                """
+            )
             # 物品往来长期账本：按 (存档作用域, NPC, 方向, 物品名) 合并数量
             cur.execute(
                 """
@@ -691,6 +704,9 @@ class MemoryStore:
             )
             cur.execute("DELETE FROM dialogue_interject_ledger WHERE session_id = ?", (session_id,))
             cur.execute("DELETE FROM dialogue_interject_turns WHERE session_id = ?", (session_id,))
+            cur.execute(
+                "DELETE FROM dialogue_interject_favorability WHERE session_id = ?", (session_id,),
+            )
             self._conn.commit()
 
     # ------------------------------------------------------------------
@@ -936,6 +952,45 @@ class MemoryStore:
             )
             row = cur.fetchone()
         return str(row[0]) if row else None
+
+    # ------------------------------------------------------------------
+    # 插话好感度落库幂等：同一 turn_id 只应用一次
+    # ------------------------------------------------------------------
+
+    def dialogue_favorability_claim_sync(
+        self, session_id: str, turn_id: str, npc: str, change_value: int,
+    ) -> bool:
+        """登记本轮好感度落库；返回 True＝首次可应用，False＝同一 turn 已处理过。"""
+        session_id = (session_id or "").strip()
+        turn_id = (turn_id or "").strip()
+        if not session_id or not turn_id:
+            raise ValueError("session_id / turn_id 不能为空。")
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "INSERT OR IGNORE INTO dialogue_interject_favorability"
+                " (session_id, turn_id, npc, change_value, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (session_id, turn_id, (npc or "").strip(), int(change_value), time.time()),
+            )
+            inserted = cur.rowcount > 0
+            self._conn.commit()
+        return inserted
+
+    def dialogue_favorability_release_sync(self, session_id: str, turn_id: str) -> None:
+        """落库失败时释放登记，允许同一 turn 重试。"""
+        session_id = (session_id or "").strip()
+        turn_id = (turn_id or "").strip()
+        if not session_id or not turn_id:
+            return
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "DELETE FROM dialogue_interject_favorability"
+                " WHERE session_id = ? AND turn_id = ?",
+                (session_id, turn_id),
+            )
+            self._conn.commit()
 
     # ------------------------------------------------------------------
     # 物品往来长期账本 / 选项直连幂等
@@ -1755,6 +1810,8 @@ for _name in [
     "dialogue_turn_mark_finalized",
     "dialogue_turn_count",
     "dialogue_turn_status",
+    "dialogue_favorability_claim",
+    "dialogue_favorability_release",
     "npc_item_ledger_upsert",
     "npc_item_ledger_list",
     "dialogue_action_get",

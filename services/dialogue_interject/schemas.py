@@ -405,6 +405,10 @@ class DonePayload(BaseModel):
     usage: dict[str, Any] = Field(default_factory=dict)
     # 自动接取模式才带：本轮没有 AI 收尾台词，Host 据此推任务发布包给游戏侧。
     task_publish: dict[str, Any] | None = None
+    # 本轮插话写入好感度后才带；未变化或未落库（如失败轮、重复 turn）省略。
+    favorability_change: int | None = None
+    favorability: int | None = None
+    relationship_level: str | None = None
 
 
 class TaskPublishPayload(BaseModel):

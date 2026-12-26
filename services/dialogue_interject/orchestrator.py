@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Callable, Mapping, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
 from services.dialogue_interject.parser import (
     JSONLStreamParser,
@@ -55,8 +55,13 @@ logger = logging.getLogger(__name__)
 #: 假流/真流统一接口：给请求，返回文本增量/旁路事件迭代器
 StreamFactory = Callable[[InterjectRequest], AsyncIterator[str | StreamStatus | StreamSSE]]
 
+#: 好感度落库回调：入参为本轮合计变化（已 clamp 到 ±5），返回更新后的 NPCState（或 None）
+FavorabilityApplier = Callable[[int], Awaitable[Any]]
+
 #: valid_lines 只统计“已接受的有效正文行”（协议 5.2）：日常 add/closing，任务 add/edit
 _TEXT_KINDS = ("add", "closing", "edit")
+#: 单轮好感度变化上限，与终端 meta.fav 同量级
+_TURN_FAV_LIMIT = 5
 
 #: 任务模式「动到原剩余台词」的指令：工具轮误出这些会截断最终轮输出
 _TASK_ORIGINAL_KINDS = ("edit", "keep", "remove", "continue", "end")
@@ -93,11 +98,13 @@ class InterjectOrchestrator:
         repair_factory: StreamFactory | None = None,
         npc_emotions: Sequence[str] = (DEFAULT_EMOTION,),
         speaker_emotions: Mapping[str, Sequence[str]] | None = None,
+        apply_favorability: FavorabilityApplier | None = None,
     ) -> None:
         self.request = request
         self.session_id = session_id
         self._stream_factory = stream_factory
         self._repair_factory = repair_factory
+        self._apply_favorability = apply_favorability
         self._options = ParseOptions(
             mode=request.mode,
             npc=request.npc,
@@ -192,6 +199,9 @@ class InterjectOrchestrator:
             )
             yield plan_event(plan.to_payload())
 
+        # 好感度只在正常完成轮落库：累计本轮所有有效台词的 fav，整轮合计 clamp 到 ±5。
+        favor_fields = await self._apply_turn_favorability(state.entries)
+
         yield done_event(
             DonePayload(
                 dialogue_instance_id=self.request.dialogue_instance_id,
@@ -200,6 +210,7 @@ class InterjectOrchestrator:
                 task_publish=(
                     state.task_publish.to_wire() if state.task_publish is not None else None
                 ),
+                **favor_fields,
             )
         )
 
@@ -330,6 +341,35 @@ class InterjectOrchestrator:
                 )
                 self._seq += 1
                 yield line_event(payload)
+
+    async def _apply_turn_favorability(
+        self, entries: Sequence[ParsedEntry],
+    ) -> dict[str, Any]:
+        """累计本轮 fav 并落库；只在真正写入成功时返回 done 附加字段。
+
+        单行已在解析器 clamp 到 ±5，这里按整轮总和再 clamp 一次；0 不触发回调，
+        避免无变化轮调用 NPCManager 置脏落盘。落库失败只记日志，不破坏已产出的台词流。
+        """
+        total = sum(entry.fav for entry in entries if entry.fav)
+        delta = max(-_TURN_FAV_LIMIT, min(_TURN_FAV_LIMIT, total))
+        if not delta or self._apply_favorability is None:
+            return {}
+        try:
+            state = await self._apply_favorability(delta)
+        except Exception:  # noqa: BLE001 - 好感度是旁路副作用，不拖垮本轮流
+            logger.exception(
+                "[interject] 好感度落库失败 dialogue=%s turn=%s delta=%s",
+                self.request.dialogue_instance_id, self.request.turn_id, delta,
+            )
+            return {}
+        if state is None:
+            return {}
+        fields: dict[str, Any] = {
+            "favorability_change": delta,
+            "favorability": getattr(state, "favorability", None),
+            "relationship_level": getattr(state, "relationship_level", None),
+        }
+        return {key: value for key, value in fields.items() if value is not None}
 
     def _claim_closed_event(self) -> SSEEvent | None:
         """本轮在最终台词前以 error 收尾：补发 closed 并清 claim（协议 21.8）。"""

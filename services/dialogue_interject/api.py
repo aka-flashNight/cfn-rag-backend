@@ -51,6 +51,8 @@ from services.dialogue_interject.sessions import (
 )
 from services.llm.meta import DEFAULT_EMOTION
 from services.llm.recent import get_recent_llm_config
+from services.memory.store import get_memory_store
+from services.npc.manager import get_npc_manager
 
 logger = logging.getLogger(__name__)
 router: APIRouter = APIRouter()
@@ -77,6 +79,35 @@ def set_stream_factories(
 
 def get_stream_factories() -> tuple[StreamFactory | None, StreamFactory | None]:
     return _PRIMARY_FACTORY, _REPAIR_FACTORY
+
+
+async def apply_interject_favorability(
+    *, session_id: str, turn_id: str, npc: str, change: int,
+):
+    """插话好感度落库：同一 (session_id, turn_id) 只应用一次；失败释放登记允许重试。"""
+    memory = get_memory_store()
+    claimed = await memory.dialogue_favorability_claim(session_id, turn_id, npc, change)
+    if not claimed:
+        logger.info(
+            "[interject] 同一 turn 重发，跳过好感度落库 session=%s turn=%s npc=%s",
+            session_id, turn_id, npc,
+        )
+        return None
+    try:
+        manager = await get_npc_manager()
+        state = await manager.update_favorability(npc, change)
+    except Exception:
+        try:
+            await memory.dialogue_favorability_release(session_id, turn_id)
+        except Exception:  # noqa: BLE001 - 释放失败不掩盖原始异常
+            logger.exception("[interject] 好感度幂等登记释放失败 session=%s turn=%s", session_id, turn_id)
+        raise
+    logger.info(
+        "[interject] 好感度落库 session=%s turn=%s npc=%s change=%+d -> %s（%s）",
+        session_id, turn_id, npc, change,
+        getattr(state, "favorability", "?"), getattr(state, "relationship_level", "?"),
+    )
+    return state
 
 
 async def _sse_stream(orchestrator: InterjectOrchestrator):
@@ -170,12 +201,22 @@ async def dialogue_interject(payload: InterjectRequest):
 
     if binding is None:
         binding = await ensure_session(payload)
+
+    async def _apply_turn_favorability(delta: int):
+        return await apply_interject_favorability(
+            session_id=binding.session_id,
+            turn_id=payload.turn_id,
+            npc=payload.npc,
+            change=delta,
+        )
+
     orchestrator = InterjectOrchestrator(
         payload,
         session_id=binding.session_id,
         stream_factory=stream_factory,
         repair_factory=_REPAIR_FACTORY,
         npc_emotions=npc_emotions,
+        apply_favorability=_apply_turn_favorability,
     )
     return StreamingResponse(
         _sse_stream(orchestrator),

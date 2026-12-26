@@ -29,6 +29,9 @@ _JSON_FEATURE_RE = re.compile(r"[{}\[\]]|\"[^\"\n]*\"\s*:")
 #: 拆分优先级（协议 5.6）：句号 → 感叹/问号/省略/分号 → 逗号/顿号/冒号 → 硬切
 _SPLIT_PRIORITIES: tuple[str, ...] = ("。", "！？…；", "，、：")
 
+#: 单条台词 fav 的取值上限；整轮合计上限由编排器再 clamp 到同一区间
+_FAV_LIMIT = 5
+
 ParsedKind = Literal["add", "closing", "mute", "edit", "keep", "remove", "continue", "end"]
 
 
@@ -62,6 +65,8 @@ class ParsedEntry:
     kind: ParsedKind
     n: int | None = None
     segments: tuple[TextSegment, ...] = ()
+    #: 该行声明的好感度变化（仅当前 NPC 的 add/closing/edit 解析；源 JSON 行计一次）
+    fav: int = 0
 
 
 @dataclass(frozen=True)
@@ -380,10 +385,24 @@ class JSONLStreamParser:
         pieces = split_text(cleaned, self.options.hard_max)
         marks = split_marks(len(pieces))
         interim = obj.get("interim") is True
+        fav = self._parse_fav(obj, raw, speaker)
         segments = tuple(
             TextSegment(
                 text=piece, emotion=emotion, speaker=speaker, split=mark, interim=interim,
             )
             for piece, mark in zip(pieces, marks)
         )
-        return [ParsedEntry(kind=kind, n=n, segments=segments)]
+        return [ParsedEntry(kind=kind, n=n, segments=segments, fav=fav)]
+
+    def _parse_fav(self, obj: dict, raw: str, speaker: str) -> int:
+        """解析可选 fav：仅当前 NPC 的台词计入；非整数/布尔按 0，超界按 ±5 clamp。"""
+        if "fav" not in obj:
+            return 0
+        if speaker != self.options.npc:
+            self._issue(raw, f"非当前 NPC（{speaker}）的台词忽略 fav")
+            return 0
+        raw_value = obj.get("fav")
+        if isinstance(raw_value, bool) or not isinstance(raw_value, int):
+            self._issue(raw, "fav 不是整数")
+            return 0
+        return max(-_FAV_LIMIT, min(_FAV_LIMIT, raw_value))
