@@ -117,15 +117,14 @@ async def get_llm_config():
 
 @router.post("/llm-config", summary="同步终端 localStorage 中的 LLM 连接配置")
 async def save_llm_config(payload: LlmConfigSaveRequest):
-    existing = get_recent_llm_config()
-    # 配置小窗只有三个字段；不传 proxy 时保留当前进程已有的代理。
-    proxy_url = payload.proxy_url or (existing.proxy_url if existing is not None else "")
+    # 代理只认本次保存携带的值：不传或显式传空串都视为清空代理。
+    # 不再保留进程里旧的代理，否则玩家清空代理栏保存后旧代理会被填回来。
     replace_llm_config(
         LLMConfig(
             api_key=payload.api_key.strip(),
             api_base=payload.api_base.strip(),
             model_name=payload.model_name.strip(),
-            proxy_url=proxy_url.strip(),
+            proxy_url=payload.proxy_url.strip(),
         ),
         updated_at=payload.updated_at,
     )

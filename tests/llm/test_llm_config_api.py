@@ -49,7 +49,7 @@ def test_save_then_read_roundtrip(client):
     assert client.get("/api/game/llm-config").json()["model_name"] == "deepseek-chat"
 
 
-def test_save_without_proxy_preserves_existing_proxy(client):
+def test_save_without_proxy_clears_existing_proxy(client):
     client.post("/api/game/llm-config", json={
         "api_key": "sk-a", "api_base": "https://a.example/v1",
         "model_name": "m-a", "proxy_url": "http://127.0.0.1:7890",
@@ -59,7 +59,20 @@ def test_save_without_proxy_preserves_existing_proxy(client):
         "model_name": "m-b",
     }).json()
     assert body["api_key"] == "sk-b"
-    assert body["proxy_url"] == "http://127.0.0.1:7890"
+    assert body["proxy_url"] == ""
+
+
+def test_save_with_empty_proxy_clears_existing_proxy(client):
+    client.post("/api/game/llm-config", json={
+        "api_key": "sk-a", "api_base": "https://a.example/v1",
+        "model_name": "m-a", "proxy_url": "http://127.0.0.1:7890",
+    })
+    body = client.post("/api/game/llm-config", json={
+        "api_key": "sk-a", "api_base": "https://a.example/v1",
+        "model_name": "m-a", "proxy_url": "",
+    }).json()
+    assert body["proxy_url"] == ""
+    assert client.get("/api/game/llm-config").json()["proxy_url"] == ""
 
 
 def test_clearing_key_replaces_memory_instead_of_falling_back(client):
