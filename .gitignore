@@ -75,6 +75,8 @@ build_temp/
 *.exe
 /*.exe
 /_internal/
+# 本地生成的发布 zip 包（CFN-RAG-Full-v*.zip，不入库）
+/CFN-RAG-Full-*.zip
 
 # Keep frontend dist directory
 !dist/
